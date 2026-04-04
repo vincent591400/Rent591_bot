@@ -13,7 +13,7 @@ from flask import Flask, request, abort
 from linebot.v3 import WebhookHandler
 from linebot.v3.messaging import (
     Configuration, ApiClient, MessagingApi,
-    ReplyMessageRequest, PushMessageRequest, TextMessage,
+    ReplyMessageRequest, PushMessageRequest, BroadcastRequest, TextMessage,
 )
 from linebot.v3.webhooks import (
     MessageEvent, TextMessageContent,
@@ -172,6 +172,16 @@ def send_push(user_id: str, text: str):
         logger.error("推播訊息給 %s 失敗: %s", user_id, e)
 
 
+def broadcast_message(text: str):
+    """廣播訊息給所有追蹤者。"""
+    try:
+        with ApiClient(config) as api_client:
+            api = MessagingApi(api_client)
+            api.broadcast(BroadcastRequest(messages=[TextMessage(text=text)]))
+    except Exception as e:
+        logger.error("廣播訊息失敗: %s", e)
+
+
 # ── 格式化 ────────────────────────────────────────────
 
 def format_listing(listing: dict, idx: int, total: int) -> str:
@@ -242,20 +252,11 @@ def check_and_notify():
         logger.info("無新物件")
         return
 
-    subscribers = get_all_subscribers()
-    if not subscribers:
-        logger.info("有 %d 筆新物件但無訂閱者，僅更新 seen_listings", len(new_listings))
-        mark_seen([l["post_id"] for l in new_listings])
-        return
-
     # 每批最多 5 筆，避免訊息過長
     batch_size = 5
     for i in range(0, len(new_listings), batch_size):
         batch = new_listings[i:i + batch_size]
-        message = format_listings_message(batch)
-
-        for user_id in subscribers:
-            send_push(user_id, message)
+        broadcast_message(format_listings_message(batch))
 
     # 更新已見過的 post_id
     mark_seen([l["post_id"] for l in new_listings])
@@ -263,7 +264,7 @@ def check_and_notify():
     # 清理舊紀錄
     cleanup_old_seen(days=30)
 
-    logger.info("已推播 %d 筆新物件給 %d 位訂閱者", len(new_listings), len(subscribers))
+    logger.info("已廣播 %d 筆新物件給所有追蹤者", len(new_listings))
 
 
 # ── Flask 路由 ────────────────────────────────────────
@@ -290,15 +291,18 @@ def webhook():
 
 WELCOME_MSG = (
     "歡迎使用 591 租屋通知機器人！🏠\n\n"
-    "已自動為您訂閱新北市租屋通知。\n"
+    "已自動為您訂閱租屋通知。\n\n"
     "篩選條件：\n"
+    "【新北市】\n"
     "📍 板橋、土城、中和、永和、新店、新莊、三重\n"
-    "🏢 獨立套房 / 整層住家\n"
-    "🏗️ 電梯大樓 / 公寓\n"
-    "💰 租金 36,000 以下\n"
+    "🏢 整層住家 / 獨立套房｜公寓 / 電梯\n"
+    "💰 租金 36,000 以下\n\n"
+    "【台北市（全區）】\n"
+    "🏢 獨立套房＋電梯｜租金 24,000 以下\n"
+    "🏢 整層住家＋公寓/電梯｜租金 39,000 以下\n\n"
     "🚫 排除頂樓加蓋\n\n"
     "指令：\n"
-    "/list — 立即查詢最新 5 筆\n"
+    "/list — 立即查詢台北市/新北市各最新 10 筆\n"
     "/subscribe — 訂閱通知\n"
     "/unsubscribe — 取消訂閱"
 )
@@ -353,12 +357,26 @@ def on_message(event):
         send_reply(event.reply_token, "🔍 查詢中，請稍候...")
         try:
             session = scraper_591._init_session()
-            listings = scraper_591.fetch_listings(session)[:5]
-            if listings:
-                message = format_listings_message(listings)
-                send_push(user_id, message)
-            else:
+            all_listings = scraper_591.fetch_listings(session)
+
+            taipei = [l for l in all_listings if l.get("region_name") == "台北市"][:10]
+            ntpc   = [l for l in all_listings if l.get("region_name") == "新北市"][:10]
+
+            if not taipei and not ntpc:
                 send_push(user_id, "目前沒有符合條件的物件。")
+            else:
+                for region_label, region_listings in [("台北市", taipei), ("新北市", ntpc)]:
+                    if not region_listings:
+                        send_push(user_id, f"【{region_label}】目前無符合條件的物件。")
+                        continue
+                    for i in range(0, len(region_listings), 5):
+                        batch = region_listings[i:i + 5]
+                        header = f"【{region_label} 最新{len(region_listings)}筆】\n\n"
+                        msg = header + "\n───────────────\n".join(
+                            format_listing(l, i + j + 1, len(region_listings))
+                            for j, l in enumerate(batch)
+                        )
+                        send_push(user_id, msg)
         except Exception as e:
             logger.error("/list 查詢失敗: %s", e)
             send_push(user_id, "查詢失敗，請稍後再試。")
