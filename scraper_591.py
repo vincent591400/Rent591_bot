@@ -1,7 +1,8 @@
 """
 591 租屋網 API 客戶端
 查詢新北市/台北市指定區域的租屋物件（獨立套房/整層住家、電梯/公寓、排除頂加）
-  - 新北市：板橋/土城/中和/永和/新店/新莊/三重，租金 ≤36000
+  - 新北市：板橋/土城/中和/永和/新店/新莊/三重/鶯歌/三峽/樹林
+      套房+電梯 ≤22000；整層住家+公寓/電梯 ≤36000
   - 台北市（全區）：套房+電梯 ≤24000
   - 台北市（全區）：整層住家+公寓/電梯 ≤39000
 """
@@ -27,13 +28,27 @@ _BASE_PARAMS = {
 }
 
 REGION_NAMES = {1: "台北市", 3: "新北市"}
+SHAPE_NAMES = {"1": "公寓", "2": "電梯大樓"}
+
+# 新北市區域代碼：板橋26,土城39,中和38,永和37,新店34,新莊44,三重43,三峽40,樹林41,鶯歌42
+NTPC_SECTIONS = "26,39,38,37,34,44,43,40,41,42"
 
 # 各區域搜尋條件
 SEARCH_CONFIGS = [
     {
         **_BASE_PARAMS,
         "regionid": 3,                      # 新北市
-        "section": "26,39,38,37,34,44,43",  # 板橋,土城,中和,永和,新店,新莊,三重
+        "section": NTPC_SECTIONS,
+        "kind": "2",                        # 獨立套房
+        "shape": "2",                       # 電梯大樓
+        "rentprice": "0,22000",             # 租金上限 22000
+    },
+    {
+        **_BASE_PARAMS,
+        "regionid": 3,                      # 新北市
+        "section": NTPC_SECTIONS,
+        "kind": "1",                        # 整層住家
+        "shape": "1,2",                     # 公寓,電梯大樓
         "rentprice": "0,36000",             # 租金上限 36000
     },
     {
@@ -161,9 +176,13 @@ def fetch_listings(session: requests.Session) -> list:
             continue
 
         region_name = REGION_NAMES.get(region, str(region))
+        # API 不回傳建築類型；搜尋條件只限一種時直接採用，比「有電梯」tag 推測準確
+        fixed_shape = SHAPE_NAMES.get(str(params.get("shape", "")))
         items = _parse_items(raw_list)
         for item in items:
             item["region_name"] = region_name
+            if fixed_shape:
+                item["shape_name"] = fixed_shape
         new_items = [i for i in items if i["post_id"] not in seen_in_run]
         seen_in_run.update(i["post_id"] for i in new_items)
         all_listings.extend(new_items)

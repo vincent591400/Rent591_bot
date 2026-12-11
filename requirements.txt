@@ -1,4 +1,2 @@
-flask>=2.0
-line-bot-sdk>=3.0
-APScheduler>=3.10
+python-telegram-bot[job-queue]>=21.0,<23
 requests>=2.31
